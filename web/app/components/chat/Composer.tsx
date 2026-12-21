@@ -1,0 +1,274 @@
+"use client";
+
+import { type ReactNode, useEffect, useRef, useState } from "react";
+import { atributosDoCampo } from "@/lib/campo-envio";
+import { ehPonteiroGrosso } from "@/lib/ponteiro-grosso";
+import { checarSessao, useRotas } from "../RotasPainel";
+import { Button, IconButton, Icone } from "../ui";
+
+/* Compositor da conversa: rascunho da IA (quando há), campo de resposta,
+   anexos (imagem/vídeo/áudio/doc, também colando imagem) e envio. */
+
+function kindOf(file: File): "image" | "video" | "audio" | "document" {
+  if (file.type.startsWith("image/")) return "image";
+  if (file.type.startsWith("video/")) return "video";
+  if (file.type.startsWith("audio/")) return "audio";
+  return "document";
+}
+
+const ALTURA_MAX = 160;
+
+export function Composer({
+  slug,
+  groupJid,
+  nome,
+  onSent,
+  draft,
+  rascunho,
+  onPedirRascunho,
+}: {
+  slug: string;
+  groupJid: string | null;
+  /** Nome da conversa, para o rótulo do campo. */
+  nome: string;
+  onSent: () => void;
+  /** Texto vindo do copiloto do painel. `nonce` muda a cada pedido para reaplicar o mesmo texto. */
+  draft?: { text: string; nonce: number } | null;
+  /** Card "Rascunho da IA" (recebe o "usar texto" que preenche o campo). */
+  rascunho?: (usar: (texto: string) => void) => ReactNode;
+  /** Botão da IA no compositor; ausente, o botão não aparece. */
+  onPedirRascunho?: () => void;
+}) {
+  const rotas = useRotas();
+  const [text, setText] = useState("");
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [pendingImage, setPendingImage] = useState<{ file: File; url: string } | null>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const taRef = useRef<HTMLTextAreaElement>(null);
+  const semDestino = !rotas.enviarTexto(slug, groupJid, "x");
+
+  // O campo cresce com o texto até um teto; passou disso, rola.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: mede de novo a cada texto
+  useEffect(() => {
+    const ta = taRef.current;
+    if (!ta) return;
+    ta.style.height = "auto";
+    ta.style.height = `${Math.min(ALTURA_MAX, ta.scrollHeight)}px`;
+  }, [text]);
+
+  function usar(texto: string) {
+    setText(texto);
+    requestAnimationFrame(() => taRef.current?.focus());
+  }
+
+  // Copiloto do painel manda um rascunho: preenche o campo (nunca envia) e foca para revisar.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reaplica só quando o nonce muda
+  useEffect(() => {
+    if (draft?.text) usar(draft.text);
+  }, [draft?.nonce]);
+
+  function onPaste(e: React.ClipboardEvent) {
+    const item = Array.from(e.clipboardData.items).find((it) => it.type.startsWith("image/"));
+    const file = item?.getAsFile();
+    if (!file || sending) return;
+    e.preventDefault();
+    setPendingImage((prev) => {
+      if (prev) URL.revokeObjectURL(prev.url);
+      return { file, url: URL.createObjectURL(file) };
+    });
+  }
+
+  function clearPending() {
+    setPendingImage((prev) => {
+      if (prev) URL.revokeObjectURL(prev.url);
+      return null;
+    });
+  }
+
+  // Remove only the image this request sent; a newer paste must survive.
+  function clearPendingIf(file: File) {
+    setPendingImage((prev) => {
+      if (prev?.file !== file) return prev;
+      URL.revokeObjectURL(prev.url);
+      return null;
+    });
+  }
+
+  // A pasted image belongs to the conversation it was pasted in.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: only on conversation change
+  useEffect(() => {
+    setPendingImage((prev) => {
+      if (prev) URL.revokeObjectURL(prev.url);
+      return null;
+    });
+  }, [slug, groupJid]);
+
+  // Revoga o ObjectURL da imagem colada ao trocar ou desmontar.
+  useEffect(() => {
+    return () => {
+      if (pendingImage) URL.revokeObjectURL(pendingImage.url);
+    };
+  }, [pendingImage]);
+
+  // Enter ou Enviar: manda a imagem colada (legenda = texto) se houver, senão o texto.
+  async function submit() {
+    if (pendingImage) {
+      await sendFile(pendingImage.file);
+      return;
+    }
+    send();
+  }
+
+  async function send() {
+    const body = text.trim();
+    const pedido = body ? rotas.enviarTexto(slug, groupJid, body) : null;
+    if (!pedido || sending) return;
+    const focoNoCampo = document.activeElement === taRef.current;
+    setSending(true);
+    setError(null);
+    try {
+      const res = checarSessao(
+        await fetch(pedido.url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(pedido.body),
+        }),
+        rotas,
+      );
+      // Corpo que não é JSON (proxy, página de erro) não vira erro de parse na tela.
+      const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+      if (!res.ok || !data.ok) throw new Error(data.error ?? "gagal mengirim");
+      setText((prev) => (prev.trim() === body ? "" : prev));
+      // Atualiza assim que o coletor registrar a própria mensagem.
+      setTimeout(onSent, 1000);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "kesalahan");
+    } finally {
+      setSending(false);
+      if (focoNoCampo && !semDestino) requestAnimationFrame(() => taRef.current?.focus());
+    }
+  }
+
+  async function sendFile(file: File) {
+    const alvo = rotas.enviarMidia(slug, groupJid);
+    if (!alvo || sending) return;
+    const legenda = text.trim();
+    const focoNoCampo = document.activeElement === taRef.current;
+    setSending(true);
+    setError(null);
+    try {
+      const form = new FormData();
+      for (const [k, v] of Object.entries(alvo.campos)) form.set(k, v);
+      form.set("kind", kindOf(file));
+      form.set("file", file);
+      if (legenda) form.set("caption", legenda);
+      const res = checarSessao(await fetch(alvo.url, { method: "POST", body: form }), rotas);
+      const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+      if (!res.ok || !data.ok) throw new Error(data.error ?? "gagal mengirim");
+      clearPendingIf(file);
+      setText((prev) => (prev.trim() === legenda ? "" : prev));
+      setTimeout(onSent, 1200);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "kesalahan");
+    } finally {
+      setSending(false);
+      if (focoNoCampo && !semDestino) requestAnimationFrame(() => taRef.current?.focus());
+    }
+  }
+
+  return (
+    <div className="shrink-0 bg-bg px-7 pb-5 max-[860px]:px-3 max-[860px]:pb-3">
+      <div className="mx-auto max-w-[720px] rounded-[12px] border border-line-2 bg-surface transition-[border-color,box-shadow] focus-within:border-accent focus-within:shadow-[0_0_0_3px_var(--color-accent-soft)]">
+        {rascunho?.(usar)}
+        {pendingImage && (
+          <div className="pop-in mx-2.5 mt-2.5 inline-flex items-center gap-2 rounded-control border border-line bg-surface-2 p-1.5 pr-2.5">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src={pendingImage.url} alt="" className="h-10 w-10 rounded object-cover" />
+            <span className="text-[12px] text-fg-dim">Gambar ditempel, teks akan dikirim sebagai keterangan</span>
+            <button
+              type="button"
+              onClick={clearPending}
+              disabled={sending}
+              aria-label="Hapus gambar"
+              className="grid h-6 w-6 place-items-center rounded-[6px] text-fg-faint hover:bg-elevated hover:text-danger"
+            >
+              <Icone nome="x" tamanho={13} />
+            </button>
+          </div>
+        )}
+        {error && (
+          <p role="alert" className="mx-3.5 mt-2.5 text-[12.5px] text-danger">
+            Tidak terkirim: {error}
+          </p>
+        )}
+        <label className="sr-only" htmlFor={`resposta-${slug}`}>
+          Pesan untuk {nome}
+        </label>
+        <textarea
+          id={`resposta-${slug}`}
+          ref={taRef}
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          onPaste={onPaste}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && !ehPonteiroGrosso()) {
+              e.preventDefault();
+              submit();
+            }
+          }}
+          rows={1}
+          placeholder={semDestino ? "Belum ada pesan di obrolan ini untuk dibalas" : "Balas sebagai Anda…"}
+          {...atributosDoCampo({ sending, semDestino })}
+          aria-busy={sending}
+          className="block max-h-40 min-h-[46px] w-full resize-none bg-transparent px-3.5 pb-1 pt-3 text-[14px] leading-[1.5] text-fg outline-none placeholder:text-fg-mute disabled:opacity-60 read-only:opacity-60 max-[860px]:text-[16px]"
+        />
+        <div className="flex items-center gap-0.5 px-2 pb-2 pt-1">
+          <input
+            ref={fileRef}
+            type="file"
+            className="hidden"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) sendFile(f);
+              e.target.value = "";
+            }}
+          />
+          <IconButton
+            size="sm"
+            title="Lampirkan file (teks dikirim sebagai keterangan)"
+            aria-label="Lampirkan file"
+            onClick={() => fileRef.current?.click()}
+            disabled={semDestino || sending}
+            className="max-[860px]:h-10 max-[860px]:w-10"
+          >
+            <Icone nome="clip" />
+          </IconButton>
+          {onPedirRascunho && (
+            <IconButton
+              size="sm"
+              title="Minta draf dari AI"
+              aria-label="Minta draf dari AI"
+              onClick={onPedirRascunho}
+              className="max-[860px]:h-10 max-[860px]:w-10"
+            >
+              <Icone nome="spark" />
+            </IconButton>
+          )}
+          <span className="flex-1" />
+          <span className="mr-2.5 text-[12px] text-fg-faint max-[860px]:hidden">Enter kirim · ⇧ Enter baris baru</span>
+          <Button
+            size="sm"
+            onClick={submit}
+            loading={sending}
+            disabled={semDestino || (!text.trim() && !pendingImage)}
+            className="max-[860px]:h-10"
+          >
+            {!sending && <Icone nome="send" tamanho={15} />}
+            {sending ? "Mengirim…" : "Kirim"}
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
+}

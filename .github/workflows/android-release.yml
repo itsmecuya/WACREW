@@ -1,0 +1,332 @@
+name: Android Release Build
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_type:
+        description: "Tipe build Android"
+        type: choice
+        options:
+          - release
+          - debug
+        default: release
+      output_format:
+        description: "Format artefak keluaran"
+        type: choice
+        options:
+          - apk
+          - aab
+          - both
+        default: apk
+      bundle_server:
+        description: "Bundel backend Node.js + frontend Next.js ke dalam APK/AAB"
+        type: boolean
+        default: true
+      require_signing:
+        description: "Wajibkan penandatanganan keystore dari GitHub Secrets (khusus release)"
+        type: boolean
+        default: true
+      require_embedded_node:
+        description: "Wajibkan biner libnode.so tertanam di APK/AAB"
+        type: boolean
+        default: false
+      run_quality_gate:
+        description: "Jalankan typecheck, test keamanan/core, dan cek lisensi sebelum build"
+        type: boolean
+        default: true
+      libnode_arm64_url:
+        description: "Opsional: URL unduhan langsung libnode.so ARM64 (kosongkan jika pakai repo/secret)"
+        type: string
+        required: false
+        default: ""
+      version_name:
+        description: "Opsional: nama versi aplikasi (contoh: 1.0.0)"
+        type: string
+        required: false
+        default: ""
+      create_github_release:
+        description: "Publikasikan hasil build ke GitHub Releases"
+        type: boolean
+        default: true
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-release-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-android:
+    name: Build WACrew Android (APK / AAB)
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Siapkan JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Siapkan Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            web/package-lock.json
+
+      - name: Siapkan Android SDK 35
+        uses: android-actions/setup-android@v3
+
+      - name: Pasang platform Android 35, build-tools & utilitas
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq zip curl
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Siapkan Gradle 8.10.2
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.10.2"
+
+      - name: Pasang seluruh dependensi backend (root + patches)
+        run: npm ci --no-audit --no-fund
+
+      - name: Pasang seluruh dependensi frontend (web)
+        run: npm --prefix web ci --no-audit --no-fund
+
+      - name: Quality Gate (lisensi Apache-2.0, typecheck & unit test inti)
+        if: github.event_name == 'push' || inputs.run_quality_gate != false
+        run: |
+          test -f LICENSE && test -f NOTICE
+          npm run typecheck
+          npm --prefix web exec tsc -- --noEmit
+          npx vitest run \
+            src/config/ \
+            src/control/ \
+            src/storage/ \
+            web/lib/lan-auth.test.ts \
+            web/lib/kredensial-crypto.test.ts \
+            web/lib/classificacao-rotas.test.ts
+
+      - name: Tentukan parameter build & versi
+        id: meta
+        env:
+          INPUT_BUILD_TYPE: ${{ inputs.build_type }}
+          INPUT_OUTPUT_FORMAT: ${{ inputs.output_format }}
+          INPUT_BUNDLE_SERVER: ${{ inputs.bundle_server }}
+          INPUT_REQUIRE_SIGNING: ${{ inputs.require_signing }}
+          INPUT_REQUIRE_EMBEDDED_NODE: ${{ inputs.require_embedded_node }}
+          INPUT_VERSION_NAME: ${{ inputs.version_name }}
+          INPUT_CREATE_RELEASE: ${{ inputs.create_github_release }}
+          REF_NAME: ${{ github.ref_name }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT_NAME" = "push" ]; then
+            BUILD_TYPE="release"
+            OUTPUT_FORMAT="apk"
+            BUNDLE_SERVER="true"
+            REQUIRE_SIGNING="true"
+            REQUIRE_EMBEDDED_NODE="false"
+            CREATE_RELEASE="true"
+            VERSION_NAME="${REF_NAME#v}"
+          else
+            BUILD_TYPE="${INPUT_BUILD_TYPE:-release}"
+            OUTPUT_FORMAT="${INPUT_OUTPUT_FORMAT:-apk}"
+            BUNDLE_SERVER="${INPUT_BUNDLE_SERVER:-true}"
+            REQUIRE_SIGNING="${INPUT_REQUIRE_SIGNING:-true}"
+            REQUIRE_EMBEDDED_NODE="${INPUT_REQUIRE_EMBEDDED_NODE:-false}"
+            CREATE_RELEASE="${INPUT_CREATE_RELEASE:-true}"
+            VERSION_NAME="${INPUT_VERSION_NAME:-}"
+          fi
+
+          if [ -z "$VERSION_NAME" ]; then
+            PKG_VER="$(node -p "require('./package.json').version || '1.0.0'")"
+            VERSION_NAME="${PKG_VER}-build.${{ github.run_number }}"
+          fi
+
+          VERSION_CODE="${{ github.run_number }}"
+          CAP="$( [ "$BUILD_TYPE" = "release" ] && echo "Release" || echo "Debug" )"
+          TASKS=""
+          if [ "$OUTPUT_FORMAT" = "apk" ] || [ "$OUTPUT_FORMAT" = "both" ]; then
+            TASKS="$TASKS assemble${CAP}"
+          fi
+          if [ "$OUTPUT_FORMAT" = "aab" ] || [ "$OUTPUT_FORMAT" = "both" ]; then
+            TASKS="$TASKS bundle${CAP}"
+          fi
+
+          echo "build_type=$BUILD_TYPE" >> "$GITHUB_OUTPUT"
+          echo "output_format=$OUTPUT_FORMAT" >> "$GITHUB_OUTPUT"
+          echo "bundle_server=$BUNDLE_SERVER" >> "$GITHUB_OUTPUT"
+          echo "require_signing=$REQUIRE_SIGNING" >> "$GITHUB_OUTPUT"
+          echo "require_embedded_node=$REQUIRE_EMBEDDED_NODE" >> "$GITHUB_OUTPUT"
+          echo "create_release=$CREATE_RELEASE" >> "$GITHUB_OUTPUT"
+          echo "version_name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
+          echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
+          echo "gradle_tasks=$(echo "$TASKS" | xargs)" >> "$GITHUB_OUTPUT"
+          echo "Konfigurasi build: tasks=[$(echo "$TASKS" | xargs)] version=$VERSION_NAME ($VERSION_CODE) bundle=$BUNDLE_SERVER"
+
+      - name: Siapkan runtime Node.js ARM64 (libnode.so) bila tersedia
+        id: libnode
+        env:
+          INPUT_LIBNODE_URL: ${{ inputs.libnode_arm64_url }}
+          SECRET_LIBNODE_URL: ${{ secrets.WACREW_LIBNODE_ARM64_URL }}
+        run: |
+          REPO_LIB="android/third_party/libnode/arm64-v8a/libnode.so"
+          URL="${INPUT_LIBNODE_URL:-$SECRET_LIBNODE_URL}"
+
+          if [ -f "$REPO_LIB" ]; then
+            echo "Ditemukan libnode.so di repo: $REPO_LIB"
+            echo "path=$(realpath "$REPO_LIB")" >> "$GITHUB_OUTPUT"
+          elif [ -n "$URL" ]; then
+            TARGET="${{ runner.temp }}/libnode-arm64.so"
+            echo "Mengunduh libnode.so ARM64 dari URL yang dikonfigurasi..."
+            curl -fSL --retry 3 -o "$TARGET" "$URL"
+            chmod +x "$TARGET"
+            echo "path=$TARGET" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::libnode.so ARM64 belum tersedia di repo maupun secret WACREW_LIBNODE_ARM64_URL. Build tetap menyertakan bundle backend+frontend penuh."
+            echo "path=" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Dekode & validasi Keystore dari GitHub Secrets
+        id: signing
+        if: steps.meta.outputs.build_type == 'release'
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          REQUIRE_SIGNING: ${{ steps.meta.outputs.require_signing }}
+        run: |
+          MISSING=""
+          [ -z "$ANDROID_KEYSTORE_BASE64" ] && MISSING="$MISSING ANDROID_KEYSTORE_BASE64"
+          [ -z "$ANDROID_KEYSTORE_PASSWORD" ] && MISSING="$MISSING ANDROID_KEYSTORE_PASSWORD"
+          [ -z "$ANDROID_KEY_ALIAS" ] && MISSING="$MISSING ANDROID_KEY_ALIAS"
+          [ -z "$ANDROID_KEY_PASSWORD" ] && MISSING="$MISSING ANDROID_KEY_PASSWORD"
+
+          if [ -n "$MISSING" ]; then
+            if [ "$REQUIRE_SIGNING" = "true" ]; then
+              echo "::error::Secret keystore berikut belum diisi di GitHub Repository Secrets:$MISSING"
+              exit 1
+            else
+              echo "::warning::Secret keystore belum lengkap ($MISSING); melanjutkan build tanpa tanda tangan."
+              echo "signed=false" >> "$GITHUB_OUTPUT"
+              echo "keystore_path=" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+
+          KEYSTORE_PATH="${{ runner.temp }}/wacrew-release.jks"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$KEYSTORE_PATH"
+          if [ ! -s "$KEYSTORE_PATH" ]; then
+            echo "::error::Gagal mendekode ANDROID_KEYSTORE_BASE64 (file keystore kosong)."
+            exit 1
+          fi
+
+          echo "signed=true" >> "$GITHUB_OUTPUT"
+          echo "keystore_path=$KEYSTORE_PATH" >> "$GITHUB_OUTPUT"
+          echo "Keystore release siap digunakan untuk penandatanganan."
+
+      - name: Bangun bundel backend + frontend & kompilasi APK/AAB
+        working-directory: android
+        env:
+          NODE_BIN: node
+          WACREW_BUNDLE_SERVER: ${{ steps.meta.outputs.bundle_server }}
+          WACREW_REQUIRE_EMBEDDED_NODE: ${{ steps.meta.outputs.require_embedded_node }}
+          WACREW_LIBNODE_ARM64_PATH: ${{ steps.libnode.outputs.path }}
+          WACREW_VERSION_CODE: ${{ steps.meta.outputs.version_code }}
+          WACREW_VERSION_NAME: ${{ steps.meta.outputs.version_name }}
+          WACREW_KEYSTORE_PATH: ${{ steps.signing.outputs.keystore_path }}
+          WACREW_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          WACREW_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          WACREW_KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          gradle ${{ steps.meta.outputs.gradle_tasks }} \
+            -PbundleServer="${{ steps.meta.outputs.bundle_server }}" \
+            -PrequireEmbeddedNode="${{ steps.meta.outputs.require_embedded_node }}" \
+            --no-daemon --stacktrace
+
+      - name: Validasi isi APK/AAB, ABI, tanda tangan & buat checksum SHA-256
+        id: artifact
+        run: |
+          BUILD_TYPE="${{ steps.meta.outputs.build_type }}"
+          OUTPUT_FORMAT="${{ steps.meta.outputs.output_format }}"
+          BUNDLE_SERVER="${{ steps.meta.outputs.bundle_server }}"
+          VERSION_NAME="${{ steps.meta.outputs.version_name }}"
+          OUT_DIR="${{ runner.temp }}/wacrew-android-out"
+          mkdir -p "$OUT_DIR"
+
+          if [ "$OUTPUT_FORMAT" = "apk" ] || [ "$OUTPUT_FORMAT" = "both" ]; then
+            APK_SRC="$(find "android/app/build/outputs/apk/${BUILD_TYPE}" -maxdepth 2 -name '*.apk' | head -n 1)"
+            if [ -z "$APK_SRC" ] || [ ! -f "$APK_SRC" ]; then
+              echo "::error::APK hasil build tidak ditemukan di android/app/build/outputs/apk/${BUILD_TYPE}"
+              exit 1
+            fi
+            if [ "$BUNDLE_SERVER" = "true" ]; then
+              unzip -l "$APK_SRC" | grep -q "assets/wacrew-bundle.zip"
+              echo "Terverifikasi: assets/wacrew-bundle.zip terkemas di dalam APK."
+            fi
+            echo "ABI/lib di dalam APK:"
+            unzip -l "$APK_SRC" | grep "lib/" || echo "(belum ada lib/*.so)"
+
+            if [ "${{ steps.signing.outputs.signed }}" = "true" ]; then
+              APKSIGNER="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools/35.0.0/apksigner"
+              if [ -x "$APKSIGNER" ]; then
+                "$APKSIGNER" verify --print-certs "$APK_SRC"
+              fi
+            fi
+
+            DEST_APK="wacrew-${VERSION_NAME}-${BUILD_TYPE}.apk"
+            cp "$APK_SRC" "$OUT_DIR/$DEST_APK"
+            (cd "$OUT_DIR" && sha256sum "$DEST_APK" > "${DEST_APK}.sha256")
+          fi
+
+          if [ "$OUTPUT_FORMAT" = "aab" ] || [ "$OUTPUT_FORMAT" = "both" ]; then
+            AAB_SRC="$(find "android/app/build/outputs/bundle/${BUILD_TYPE}" -maxdepth 2 -name '*.aab' | head -n 1)"
+            if [ -z "$AAB_SRC" ] || [ ! -f "$AAB_SRC" ]; then
+              echo "::error::AAB hasil build tidak ditemukan di android/app/build/outputs/bundle/${BUILD_TYPE}"
+              exit 1
+            fi
+            DEST_AAB="wacrew-${VERSION_NAME}-${BUILD_TYPE}.aab"
+            cp "$AAB_SRC" "$OUT_DIR/$DEST_AAB"
+            (cd "$OUT_DIR" && sha256sum "$DEST_AAB" > "${DEST_AAB}.sha256")
+          fi
+
+          ls -lh "$OUT_DIR"
+          echo "dir=$OUT_DIR" >> "$GITHUB_OUTPUT"
+
+      - name: Hapus file sensitif sementara dari runner
+        if: always()
+        run: |
+          rm -f "${{ runner.temp }}/wacrew-release.jks" "${{ runner.temp }}/libnode-arm64.so"
+
+      - name: Unggah Artefak APK/AAB
+        uses: actions/upload-artifact@v4
+        with:
+          name: wacrew-android-${{ steps.meta.outputs.version_name }}-${{ steps.meta.outputs.build_type }}
+          path: ${{ steps.artifact.outputs.dir }}/*
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publikasikan ke GitHub Releases
+        if: steps.meta.outputs.create_release == 'true' && steps.meta.outputs.build_type == 'release'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.meta.outputs.version_name }}
+          name: WACrew Android v${{ steps.meta.outputs.version_name }}
+          generate_release_notes: true
+          make_latest: "true"
+          files: ${{ steps.artifact.outputs.dir }}/*
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

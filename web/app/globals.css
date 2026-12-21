@@ -1,0 +1,411 @@
+@import "tailwindcss";
+
+/* ── WACrew: tokens ───────────────────────────────────────────────────────
+   Base clara; o escuro redefine os mesmos nomes mais abaixo. Bordas separam,
+   cor só para ação e estado. "static" garante que as variáveis saiam no CSS
+   mesmo quando só são usadas por style inline (matizes, identidade). */
+@theme static {
+  --color-bg: #eef0f3;
+  --color-surface: #ffffff;
+  --color-surface-2: #f5f6f8;
+  --color-elevated: #eaedf1;
+  --color-line: #d9dde3;
+  --color-line-2: #bfc6cf;
+  --color-fg: #121417;
+  --color-fg-dim: #353c46;
+  --color-fg-faint: #535c68;
+  --color-fg-mute: #8a93a0;
+  --color-accent: #2459d6;
+  --color-accent-2: #1e4bb8;
+  --color-accent-ink: #ffffff;
+  --color-accent-soft: #e6eefd;
+  --color-accent-line: #b9cdf7;
+  --color-selected: #e4ecfd;
+  --color-rail: #e6e9ed;
+  --color-ink: #1c1d1f;
+  --color-on-ink: #ffffff;
+  --color-ok: #0f7a4a;
+  --color-ok-bg: #e8f6ef;
+  --color-warn: #8a5a00;
+  --color-warn-bg: #fdf3dc;
+  --color-warn-mark: #d99a0b;
+  --color-danger: #b42318;
+  --color-danger-bg: #fdecea;
+  --color-info: #0a6dc2;
+  --color-scrim: rgb(16 24 40 / 0.28);
+  --color-id-celular: #353c46;
+  --color-id-painel: #2459d6;
+  --color-id-equipe: #7a5af8;
+  --color-id-ia: #0a7065;
+  --color-hue-red: #e5484d;
+  --color-hue-orange: #f76b15;
+  --color-hue-amber: #e2a336;
+  --color-hue-green: #30a46c;
+  --color-hue-teal: #12a594;
+  --color-hue-sky: #0090ff;
+  --color-hue-indigo: #3e63dd;
+  --color-hue-violet: #8e4ec6;
+  --color-hue-pink: #d6409f;
+  --color-bubble-mine: color-mix(in srgb, var(--color-accent) 13%, var(--color-surface));
+  --color-bubble-their: #ffffff;
+
+  --font-sans: var(--font-onest), ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: var(--font-jetbrains), ui-monospace, "SF Mono", Menlo, monospace;
+  --font-title: var(--font-source-serif), "Iowan Old Style", Georgia, serif;
+
+  --radius-card: 10px;
+  --radius-control: 8px;
+  --radius-tag: 4px;
+}
+
+:root {
+  color-scheme: light;
+  /* Mistura dos matizes com o fundo e o texto: o mesmo matiz serve aos dois temas. */
+  --tint: 15%;
+  --tint-line: 30%;
+  --ink-mix: 68%;
+  --shadow-card: 0 1px 2px rgb(16 24 40 / 0.05), 0 1px 1px rgb(16 24 40 / 0.03);
+  /* Chip ou menu pequeno flutuando sobre o conteúdo (reações, ir para o fim). */
+  --shadow-pop: 0 4px 12px -2px rgb(16 24 40 / 0.14);
+  --float: 0 2px 3px -2px rgb(28 40 64 / 0.1), 0 12px 28px -8px rgb(28 40 64 / 0.16), 0 0 0 1px var(--color-line);
+  --ease-out-quint: cubic-bezier(0.23, 1, 0.32, 1);
+  --shadow-key: inset 0 -1px 0 rgb(0 0 0 / 0.08), 0 1px 1.5px rgb(0 0 0 / 0.1);
+  --shadow-pressable: 0 1px 1px rgb(16 24 40 / 0.04);
+  --shadow-pressable-active: inset 0 1px 2px rgb(0 0 0 / 0.08);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --color-bg: #0a0b0d;
+    --color-surface: #15171a;
+    --color-surface-2: #1a1c20;
+    --color-elevated: #25282e;
+    --color-line: #2d3137;
+    --color-line-2: #434951;
+    --color-fg: #f5f6f8;
+    --color-fg-dim: #cbd0d8;
+    --color-fg-faint: #a3aab5;
+    --color-fg-mute: #6e7581;
+    --color-accent: #82a9ff;
+    --color-accent-2: #a3c0ff;
+    --color-accent-ink: #0b1020;
+    --color-accent-soft: #1e2a44;
+    --color-accent-line: #364b7c;
+    --color-selected: #1e2a44;
+    --color-rail: #101114;
+    --color-ink: #f2f3f5;
+    --color-on-ink: #0e0f11;
+    --color-ok: #5be3a4;
+    --color-ok-bg: #143224;
+    --color-warn: #f7c95c;
+    --color-warn-bg: #362b12;
+    --color-warn-mark: #f2b83a;
+    --color-danger: #ff8a80;
+    --color-danger-bg: #3d1a17;
+    --color-info: #7cc4ff;
+  --color-scrim: rgb(0 0 0 / 0.6);
+    --color-scrim: rgb(0 0 0 / 0.6);
+    --color-id-celular: #cbd0d8;
+    --color-id-painel: #82a9ff;
+    --color-id-equipe: #b19cff;
+    --color-id-ia: #48d6c2;
+    --color-bubble-their: #1e2125;
+    --tint: 20%;
+    --tint-line: 36%;
+    --ink-mix: 62%;
+    --shadow-card: none;
+  --shadow-pop: 0 8px 20px -4px rgb(0 0 0 / 0.6);
+    --shadow-pop: 0 8px 20px -4px rgb(0 0 0 / 0.6);
+    --float: 0 0 0 1px var(--color-line-2), 0 16px 36px -10px rgb(0 0 0 / 0.7);
+    --shadow-key: inset 0 -1px 0 rgb(0 0 0 / 0.4), 0 1px 1.5px rgb(0 0 0 / 0.5);
+    --shadow-pressable: none;
+    --shadow-pressable-active: inset 0 1px 2px rgb(0 0 0 / 0.4);
+  }
+}
+
+/* Escolha explícita pelo botão de tema: mesmos valores do bloco acima. */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --color-bg: #0a0b0d;
+  --color-surface: #15171a;
+  --color-surface-2: #1a1c20;
+  --color-elevated: #25282e;
+  --color-line: #2d3137;
+  --color-line-2: #434951;
+  --color-fg: #f5f6f8;
+  --color-fg-dim: #cbd0d8;
+  --color-fg-faint: #a3aab5;
+  --color-fg-mute: #6e7581;
+  --color-accent: #82a9ff;
+  --color-accent-2: #a3c0ff;
+  --color-accent-ink: #0b1020;
+  --color-accent-soft: #1e2a44;
+  --color-accent-line: #364b7c;
+  --color-selected: #1e2a44;
+  --color-rail: #101114;
+  --color-ink: #f2f3f5;
+  --color-on-ink: #0e0f11;
+  --color-ok: #5be3a4;
+  --color-ok-bg: #143224;
+  --color-warn: #f7c95c;
+  --color-warn-bg: #362b12;
+  --color-warn-mark: #f2b83a;
+  --color-danger: #ff8a80;
+  --color-danger-bg: #3d1a17;
+  --color-info: #7cc4ff;
+  --color-scrim: rgb(0 0 0 / 0.6);
+  --color-id-celular: #cbd0d8;
+  --color-id-painel: #82a9ff;
+  --color-id-equipe: #b19cff;
+  --color-id-ia: #48d6c2;
+  --color-bubble-their: #1e2125;
+  --tint: 20%;
+  --tint-line: 36%;
+  --ink-mix: 62%;
+  --shadow-card: none;
+  --shadow-pop: 0 8px 20px -4px rgb(0 0 0 / 0.6);
+  --float: 0 0 0 1px var(--color-line-2), 0 16px 36px -10px rgb(0 0 0 / 0.7);
+  --shadow-key: inset 0 -1px 0 rgb(0 0 0 / 0.4), 0 1px 1.5px rgb(0 0 0 / 0.5);
+  --shadow-pressable: none;
+  --shadow-pressable-active: inset 0 1px 2px rgb(0 0 0 / 0.4);
+}
+
+/* ── Efeitos reutilizáveis ───────────────────────────────────────────────── */
+
+/* Tecla física (Kbd) — bevel pressionável. */
+.kbd {
+  box-shadow: var(--shadow-key);
+}
+
+/* Profundidade pressionável padrão de botão (Raycast). Afunda 1px no :active. */
+.pressable {
+  box-shadow: var(--shadow-pressable);
+  transition:
+    transform 80ms var(--ease-out-quint), box-shadow 80ms var(--ease-out-quint),
+    background-color 140ms ease, border-color 140ms ease, opacity 140ms ease;
+}
+.pressable:active:not(:disabled) {
+  transform: translateY(1px);
+  box-shadow: var(--shadow-pressable-active);
+}
+@media (prefers-reduced-motion: reduce) {
+  .pressable:active:not(:disabled) {
+    transform: none;
+  }
+}
+
+
+/* Entrada snap-in de overlay/painel. */
+@keyframes overlay-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@keyframes pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.overlay-in {
+  animation: overlay-in 140ms ease-out both;
+}
+.pop-in {
+  animation: pop-in 200ms var(--ease-out-quint) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .overlay-in,
+  .pop-in {
+    animation: none;
+  }
+}
+
+html,
+body {
+  height: 100%;
+}
+
+body {
+  background: var(--color-bg);
+  color: var(--color-fg);
+  font-family: var(--font-sans);
+  letter-spacing: -0.003em;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+  caret-color: var(--color-accent);
+}
+
+::selection {
+  background: var(--color-accent-line);
+  color: var(--color-fg);
+}
+
+/* Números, horários e IDs: mono com algarismos de mesma largura. */
+.mono {
+  font-family: var(--font-mono);
+  letter-spacing: -0.01em;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Scrollbar discreta */
+*::-webkit-scrollbar {
+  width: 9px;
+  height: 9px;
+}
+*::-webkit-scrollbar-thumb {
+  background: var(--color-line-2);
+  border-radius: 9999px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+*::-webkit-scrollbar-thumb:hover {
+  background: var(--color-fg-faint);
+  background-clip: padding-box;
+}
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* Entrada de mensagem recém-chegada (estado: chegou algo) — sutil. */
+@keyframes msg-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.msg-in {
+  animation: msg-in 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* Reveal de conteúdo carregado (transcrição/documento). */
+@keyframes reveal {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.reveal {
+  animation: reveal 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* Anel de foco ember reutilizável. */
+/* Anel de foco: contorno na cor de destaque, visível nos dois temas (3:1 ou mais).
+   Só no foco por teclado em botões; campos de texto mostram sempre que focados. */
+.focus-ring:focus {
+  outline: none;
+}
+.focus-ring:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .msg-in,
+  .reveal {
+    animation: none;
+  }
+}
+
+/* Avatar sem foto: iniciais no matiz do nome (--hue vem do componente). */
+.avatar-matiz {
+  color: color-mix(in srgb, var(--hue) var(--ink-mix), var(--color-fg));
+  background: color-mix(in srgb, var(--hue) var(--tint), var(--color-surface));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--hue) var(--tint-line), var(--color-surface));
+}
+
+/* Etiqueta: pílula com ponto de cor, como as labels do Linear. */
+.etiqueta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 22px;
+  padding: 0 9px 0 8px;
+  border-radius: 9999px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  color: var(--color-fg-dim);
+  background: var(--color-surface);
+  box-shadow: inset 0 0 0 1px var(--color-line-2);
+}
+.etiqueta::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--hue);
+  flex: none;
+}
+.etiqueta.etiqueta-sm {
+  height: 20px;
+  font-size: 11.5px;
+  padding: 0 8px 0 7px;
+}
+
+/* ── Login: a vitrine segue o tema ────────────────────────────────────────
+   A campainha clara no tema claro e a escura no escuro, com a mesma regra dos
+   tokens. É fundo de CSS para o navegador baixar só a versão visível; a
+   miniatura borrada fica por baixo enquanto a imagem inteira chega. */
+.vitrine-balcao {
+  background-image: var(--campainha-clara), var(--campainha-clara-borrada);
+  background-size: cover;
+  background-position: 50% 40%;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .vitrine-balcao {
+    background-image: var(--campainha-escura), var(--campainha-escura-borrada);
+  }
+}
+:root[data-theme="dark"] .vitrine-balcao {
+  background-image: var(--campainha-escura), var(--campainha-escura-borrada);
+}
+
+/* Os cartões da vitrine entram uma vez, em sequência (atraso em cada um). */
+@keyframes vitrine-entra {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.985);
+  }
+}
+.vitrine-cartao {
+  animation: vitrine-entra 640ms var(--ease-out-quint) both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .vitrine-cartao {
+    animation: none;
+  }
+}
+
+/* Entrada única do formulário do login. */
+@keyframes surgir {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+.surgir {
+  animation: surgir 480ms var(--ease-out-quint) both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .surgir {
+    animation: none;
+  }
+}
