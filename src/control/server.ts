@@ -1,0 +1,939 @@
+import { randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { readFile, unlink, writeFile } from 'node:fs/promises';
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join, resolve, sep } from 'node:path';
+import type { AntiFlood } from '../app/anti-flood.js';
+import type { Regime } from '../app/anti-flood-core.js';
+import { env } from '../config/env.js';
+import type { MetaEnvio, OutboundMedia } from '../core/message.js';
+import type { WhatsAppGateway } from '../core/ports.js';
+import { type FilaEnvio, resumoTicket } from '../humano/fila.js';
+import { RecusaEnvio, type Ticket } from '../humano/fila-core.js';
+import { logger } from '../logger.js';
+import { slugify } from '../storage/paths.js';
+import { criarResolvedorDeJid, NumeroInexistente } from '../whatsapp/jid-canonico.js';
+import { DownloadError, downloadPublicUrl } from './safe-url.js';
+
+/** Teto de download do /send-media-url (16 MB) — evita estourar a RAM do container. */
+const MAX_MEDIA_URL_BYTES = 16 * 1024 * 1024;
+
+/** `decodeURIComponent` que devolve null em vez de lançar com escape malformado (`%E0`). */
+function decodificar(s: string): string | null {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return null;
+  }
+}
+
+/** True se `path` (resolvido) está dentro de algum diretório permitido. */
+function isWithin(path: string, allowedDirs: string[]): boolean {
+  const abs = resolve(path);
+  return allowedDirs.some((dir) => abs === dir || abs.startsWith(dir + sep));
+}
+
+/** Carimbo de quem mandou pelo painel; qualquer outra coisa é ignorada. */
+function metaDoCorpo(b: { ator?: unknown; usuario?: unknown }): MetaEnvio | undefined {
+  return b.ator === 'painel' && typeof b.usuario === 'string' && b.usuario
+    ? { ator: 'painel', usuario: b.usuario }
+    : undefined;
+}
+
+interface SendBody {
+  jid?: string;
+  text?: string;
+  mentions?: string[];
+  humano?: boolean;
+  ator?: string;
+  usuario?: string;
+  slug?: string;
+  typos?: boolean;
+  umBalao?: boolean;
+  /** Balões explícitos (um item = um balão); `text` vira opcional. */
+  baloes?: string[];
+  urgencia?: 'agora' | 'normal' | 'calma';
+  /** id de mensagem recebida a citar no 1º balão. */
+  citar?: string;
+  /** true = segura a resposta até a entrega terminar (formato v1). */
+  aguardar?: boolean;
+  decorrido_s?: number;
+  latenciaMaxima_s?: number;
+  tempoHumano_s?: number;
+}
+
+interface EditBody {
+  jid?: string;
+  msgId?: string;
+  text?: string;
+}
+
+interface ReactBody {
+  jid?: string;
+  msgId?: string;
+  participant?: string;
+  fromMe?: boolean;
+  emoji?: string;
+}
+
+interface SendMediaBody {
+  ator?: string;
+  usuario?: string;
+  jid?: string;
+  kind?: string;
+  path?: string;
+  caption?: string;
+  fileName?: string;
+  mimetype?: string;
+}
+
+interface CheckNumberBody {
+  number?: string;
+}
+
+interface ProfileNameBody {
+  name?: string;
+}
+interface ProfileStatusBody {
+  status?: string;
+}
+interface ProfilePictureBody {
+  path?: string;
+}
+
+const MEDIA_KINDS = new Set(['image', 'document', 'audio', 'video', 'gif']);
+
+/**
+ * Valida o body de /send-media e monta a OutboundMedia.
+ * Retorna `{ error }` com a mensagem do primeiro problema encontrado.
+ */
+function parseOutboundMedia(
+  body: SendMediaBody,
+  allowedDirs: string[],
+): { media: OutboundMedia } | { error: string } {
+  const { jid, kind, path, caption, fileName, mimetype } = body;
+  if (!jid || !kind || !path) return { error: 'jid, kind e path são obrigatórios' };
+  if (!MEDIA_KINDS.has(kind)) {
+    return { error: 'kind deve ser image, document, audio, video ou gif' };
+  }
+  // Segurança: o path tem que estar dentro de um diretório permitido (DATA_DIR / tmp).
+  // Sem isso, qualquer processo local que alcance :4310 exfiltraria arquivo arbitrário.
+  if (!isWithin(path, allowedDirs)) return { error: 'path fora do diretório permitido' };
+  if (!existsSync(path)) return { error: `arquivo não encontrado: ${path}` };
+  switch (kind) {
+    case 'image':
+      return { media: { kind: 'image', path, caption } };
+    case 'video':
+      return { media: { kind: 'video', path, caption } };
+    case 'gif':
+      return { media: { kind: 'gif', path, caption } };
+    case 'audio':
+      return { media: { kind: 'audio', path } };
+    case 'document':
+      if (!fileName) return { error: 'fileName é obrigatório para document' };
+      return { media: { kind: 'document', path, fileName, mimetype, caption } };
+    default:
+      return { error: 'kind inválido' };
+  }
+}
+
+/** JSON inválido ou malformado no corpo: vira 400. */
+class BadRequest extends Error {}
+/** Corpo acima do limite: vira 413. */
+class PayloadTooLarge extends Error {}
+
+const LIMITE_JSON_BYTES = 1_000_000;
+
+/** Status HTTP de um erro de handler: 400/413 pros erros de corpo, `padrao` pro resto. */
+function statusDeErro(err: unknown, padrao: number): number {
+  if (err instanceof PayloadTooLarge) return 413;
+  if (err instanceof BadRequest) return 400;
+  return padrao;
+}
+
+function readJson(req: import('node:http').IncomingMessage): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    const partes: Buffer[] = [];
+    let bytes = 0;
+    req.on('data', (chunk: Buffer) => {
+      bytes += chunk.length;
+      if (bytes > LIMITE_JSON_BYTES) {
+        // Para de acumular: o corpo é descartado e a resposta 413 fecha a conexão.
+        req.removeAllListeners('data');
+        req.removeAllListeners('end');
+        reject(new PayloadTooLarge('payload muito grande'));
+        return;
+      }
+      partes.push(chunk);
+    });
+    req.on('end', () => {
+      const raw = Buffer.concat(partes).toString('utf8');
+      try {
+        resolve(raw ? JSON.parse(raw) : {});
+      } catch {
+        reject(new BadRequest('JSON inválido'));
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+interface SendMediaUrlBody {
+  jid?: string;
+  url?: string;
+  kind?: string;
+  fileName?: string;
+  caption?: string;
+}
+
+/** Uma mensagem já achatada para consumo externo (ex.: painel do Radar). */
+interface ConversationMessage {
+  fromMe: boolean;
+  text: string;
+  timestamp: number;
+  author: string | null;
+}
+
+/**
+ * Lê as últimas `limit` mensagens de uma conversa (grupo ou DM) direto do
+ * messages.jsonl do slug. Conversa inexistente (ex.: lead que ainda não
+ * respondeu) devolve lista vazia. Não aplica edições/deletes — é uma leitura
+ * simples para exibição, não a fonte canônica do painel.
+ */
+export async function readRecentMessages(
+  dataDir: string,
+  slug: string,
+  limit: number,
+): Promise<ConversationMessage[]> {
+  const file = join(dataDir, slug, 'messages.jsonl');
+  if (!existsSync(file)) return [];
+  const raw = await readFile(file, 'utf8');
+  const lines = raw.split('\n').filter((line) => line.trim());
+  const recent = lines.slice(-limit);
+  const messages: ConversationMessage[] = [];
+  for (const line of recent) {
+    try {
+      const record = JSON.parse(line) as {
+        fromMe?: boolean;
+        text?: string;
+        timestamp?: string;
+        senderName?: string;
+      };
+      messages.push({
+        fromMe: record.fromMe === true,
+        text: record.text ?? '',
+        timestamp: record.timestamp ? Date.parse(record.timestamp) : 0,
+        author: record.senderName ?? null,
+      });
+    } catch {
+      // linha corrompida — ignora e segue.
+    }
+  }
+  return messages;
+}
+
+/**
+ * API de controle local (apenas 127.0.0.1) para o painel/MCP pedirem envios.
+ * O coletor é o único processo com a conexão do WhatsApp, então ele envia.
+ */
+export function startControlServer(
+  gateway: WhatsAppGateway,
+  port: number,
+  allowedDirs: string[],
+  reconciler?: { tickNow(motivo: 'auto' | 'manual'): Promise<unknown> },
+  radar?: { tickNow(motivo: 'auto' | 'manual'): Promise<unknown> },
+  fila?: FilaEnvio,
+  antiFlood?: AntiFlood,
+): import('node:http').Server {
+  const allowed = allowedDirs.map((d) => resolve(d));
+  // Ticket que fechou sem nada enviado (interrompido por mensagem nova, pelo
+  // operador, por falha ou cancelado) devolve a vaga do anti-flood. Sem isso,
+  // cada tentativa derrubada contava como envio e, num grupo movimentado,
+  // poucas tentativas esgotavam o ritmo do chat: 429 sem nenhum chat bloqueado.
+  if (fila && antiFlood) {
+    fila.on('entrega', (t: Ticket) => {
+      if (t.enviados === 0 && (t.estado === 'interrompido' || t.estado === 'cancelado')) {
+        antiFlood.estornar(t.id);
+      }
+    });
+  }
+  const resolverJid = criarResolvedorDeJid((numero) => gateway.checkNumber(numero));
+  const atender = (req: IncomingMessage, res: ServerResponse) => {
+    const json = (code: number, body: unknown) => {
+      res.writeHead(code, {
+        'content-type': 'application/json',
+        ...(code === 413 ? { connection: 'close' } : {}),
+      });
+      res.end(JSON.stringify(body));
+    };
+    /** Anti-flood: true = pode enviar; false = já respondeu 429 com o motivo. */
+    const passaAntiFlood = (p: {
+      jid: string;
+      regime: Regime;
+      citar?: string;
+      slug?: string;
+      texto?: string;
+      ignorarTicket?: string;
+    }): boolean => {
+      if (!antiFlood) return true;
+      const d = antiFlood.verificar(p);
+      if (d.ok) return true;
+      const requerRevisao = d.regra === 'bloqueado';
+      const liberar = {
+        tool: 'liberar_anti_flood',
+        args: { grupo: p.jid },
+        api: { metodo: 'POST', rota: '/api/anti-flood', corpo: { alvo: p.jid } },
+      };
+      json(429, {
+        error:
+          `anti-flood (${d.regra}): ${d.mensagem} Nada foi enviado.` +
+          (requerRevisao
+            ? ` requer_revisao=true. Se a revisão confirmar uma resposta pendente, libere só este chat com ` +
+              `liberar_anti_flood(${JSON.stringify(liberar.args)}) ou POST /api/anti-flood ` +
+              `${JSON.stringify(liberar.api.corpo)}.`
+            : ''),
+        anti_flood: {
+          regra: d.regra,
+          requer_revisao: requerRevisao,
+          limite: d.limite,
+          atual: d.atual,
+          ...(d.liberaEm ? { libera_em: new Date(d.liberaEm).toISOString() } : {}),
+          ...(requerRevisao
+            ? {
+                ler: { tool: 'ler_mensagens', args: { grupo: p.slug ?? p.jid, limite: 20 } },
+                liberar,
+                orientacao:
+                  'Confira as mensagens recentes e o que já saiu. Se há uma resposta legítima pendente, ' +
+                  'libere só este chat sem pedir aprovação de desbloqueio e faça uma tentativa, ' +
+                  'respeitando o modo de envio do chat. ' +
+                  'Se a conta estiver repetindo respostas ou respondendo o histórico em sequência, mantenha o bloqueio.',
+              }
+            : {}),
+        },
+      });
+      return false;
+    };
+
+    if (req.method === 'GET' && req.url === '/health') {
+      json(200, { ok: true });
+      return;
+    }
+
+    // Lifecycle e pareamento WhatsApp em tempo real (local-only 127.0.0.1).
+    type WaLifecycle = {
+      connectionSnapshot?: () => unknown;
+      connectNow?: () => Promise<unknown>;
+      disconnectNow?: () => Promise<unknown>;
+      reconnectNow?: () => Promise<unknown>;
+      logoutSession?: () => Promise<unknown>;
+      requestPairingCodeFor?: (phone: string) => Promise<{ code: string }>;
+      onStatus?: (h: (s: unknown) => void) => void;
+      offStatus?: (h: (s: unknown) => void) => void;
+    };
+    const wa = gateway as unknown as WaLifecycle;
+
+    if (req.method === 'GET' && req.url === '/whatsapp/status') {
+      if (typeof wa.connectionSnapshot !== 'function') {
+        json(503, { error: 'status WhatsApp tidak tersedia pada gateway ini' });
+        return;
+      }
+      json(200, wa.connectionSnapshot());
+      return;
+    }
+
+    if (req.method === 'GET' && req.url === '/whatsapp/events') {
+      if (typeof wa.onStatus !== 'function' || typeof wa.offStatus !== 'function') {
+        json(503, { error: 'stream event WhatsApp tidak tersedia' });
+        return;
+      }
+      res.writeHead(200, {
+        'content-type': 'text/event-stream',
+        'cache-control': 'no-cache, no-transform',
+        connection: 'keep-alive',
+        'x-accel-buffering': 'no',
+      });
+      const push = (payload: unknown) => {
+        try {
+          res.write(`event: status\ndata: ${JSON.stringify(payload)}\n\n`);
+        } catch {
+          // koneksi tertutup
+        }
+      };
+      if (typeof wa.connectionSnapshot === 'function') {
+        push(wa.connectionSnapshot());
+      }
+      const listener = (s: unknown) => push(s);
+      wa.onStatus(listener);
+      const ping = setInterval(() => {
+        try {
+          res.write(': keepalive\n\n');
+        } catch {
+          // koneksi tertutup
+        }
+      }, 15_000);
+      req.on('close', () => {
+        clearInterval(ping);
+        wa.offStatus?.(listener);
+      });
+      return;
+    }
+
+    if (req.method === 'POST' && req.url === '/whatsapp/connect') {
+      if (typeof wa.connectNow !== 'function') {
+        json(503, { error: 'fitur connect tidak tersedia' });
+        return;
+      }
+      wa.connectNow()
+        .then((status) => json(200, { ok: true, status }))
+        .catch((err) =>
+          json(500, { error: err instanceof Error ? err.message : 'Gagal menghubungkan WhatsApp' }),
+        );
+      return;
+    }
+
+    if (req.method === 'POST' && req.url === '/whatsapp/disconnect') {
+      if (typeof wa.disconnectNow !== 'function') {
+        json(503, { error: 'fitur disconnect tidak tersedia' });
+        return;
+      }
+      wa.disconnectNow()
+        .then((status) => json(200, { ok: true, status }))
+        .catch((err) =>
+          json(500, { error: err instanceof Error ? err.message : 'Gagal memutuskan koneksi' }),
+        );
+      return;
+    }
+
+    if (req.method === 'POST' && req.url === '/whatsapp/reconnect') {
+      if (typeof wa.reconnectNow !== 'function') {
+        json(503, { error: 'fitur reconnect tidak tersedia' });
+        return;
+      }
+      wa.reconnectNow()
+        .then((status) => json(200, { ok: true, status }))
+        .catch((err) =>
+          json(500, { error: err instanceof Error ? err.message : 'Gagal menghubungkan ulang' }),
+        );
+      return;
+    }
+
+    if (req.method === 'POST' && req.url === '/whatsapp/logout') {
+      if (typeof wa.logoutSession !== 'function') {
+        json(503, { error: 'fitur logout tidak tersedia' });
+        return;
+      }
+      wa.logoutSession()
+        .then((status) => json(200, { ok: true, status }))
+        .catch((err) =>
+          json(500, { error: err instanceof Error ? err.message : 'Gagal logout dari WhatsApp' }),
+        );
+      return;
+    }
+
+    if (req.method === 'POST' && req.url === '/whatsapp/pairing-code') {
+      if (typeof wa.requestPairingCodeFor !== 'function') {
+        json(503, { error: 'fitur kode pairing tidak tersedia' });
+        return;
+      }
+      readJson(req)
+        .then(async (parsed) => {
+          const { phone } = (parsed ?? {}) as { phone?: string };
+          if (!phone || typeof phone !== 'string') {
+            json(400, { error: 'Nomor WhatsApp wajib diisi.' });
+            return;
+          }
+          const result = await wa.requestPairingCodeFor!(phone);
+          json(200, { ok: true, code: result.code });
+        })
+        .catch((err) =>
+          json(statusDeErro(err, 400), {
+            error: err instanceof Error ? err.message : 'Gagal meminta kode pairing',
+          }),
+        );
+      return;
+    }
+
+    // Dispara um ciclo do reconciliador fora de hora (o painel usa no "agora").
+    if (req.method === 'POST' && req.url === '/reconcile') {
+      if (!reconciler) {
+        json(503, { error: 'reconciliador indisponível' });
+        return;
+      }
+      reconciler
+        .tickNow('manual')
+        .then((resumo) => json(200, { ok: true, resumo }))
+        .catch((err) => json(500, { error: err instanceof Error ? err.message : 'falhou' }));
+      return;
+    }
+
+    // Dispara um tick do radar de sem-resposta fora de hora (painel usa no "agora").
+    if (req.method === 'POST' && req.url === '/radar') {
+      if (!radar) {
+        json(503, { error: 'radar indisponível' });
+        return;
+      }
+      radar
+        .tickNow('manual')
+        .then((resumo) => json(200, { ok: true, resumo }))
+        .catch((err) => json(500, { error: err instanceof Error ? err.message : 'falhou' }));
+      return;
+    }
+
+    if (req.method === 'POST' && req.url === '/check-number') {
+      readJson(req)
+        .then(async (parsed) => {
+          const { number } = (parsed ?? {}) as CheckNumberBody;
+          const digits = (number ?? '').replace(/\D/g, '');
+          if (!digits) {
+            json(400, { error: 'number é obrigatório (dígitos com DDI)' });
+            return;
+          }
+          const result = await gateway.checkNumber(digits);
+          logger.info({ exists: result.exists }, '🔎 Número verificado via API de controle.');
+          json(200, result);
+        })
+        .catch((err) =>
+          json(statusDeErro(err, 500), { error: err instanceof Error ? err.message : 'erro' }),
+        );
+      return;
+    }
+
+    // Leitura da conversa (grupo ou DM). Slug de DM = dm-<handle-do-jid>.
+    if (req.method === 'GET' && req.url?.startsWith('/messages/')) {
+      const path = req.url.split('?')[0] ?? '';
+      const rawSlug = path.slice('/messages/'.length);
+      const slug = rawSlug ? (decodificar(rawSlug) ?? '') : '';
+      if (!slug || slug.includes('/') || slug.includes('..')) {
+        json(400, { error: 'slug inválido' });
+        return;
+      }
+      readRecentMessages(env.DATA_DIR, slug, 30)
+        .then((messages) => json(200, { messages }))
+        .catch((err) =>
+          json(statusDeErro(err, 500), { error: err instanceof Error ? err.message : 'erro' }),
+        );
+      return;
+    }
+
+    // Envia mídia a partir de uma URL pública (baixa pra tmp e envia). Evita
+    // expor o filesystem como o /send-media cru (que aceita path local).
+    if (req.method === 'POST' && req.url === '/send-media-url') {
+      readJson(req)
+        .then(async (parsed) => {
+          const { jid, url, kind, fileName, caption } = (parsed ?? {}) as SendMediaUrlBody;
+          if (!jid || !url || !kind) {
+            json(400, { error: 'jid, url e kind são obrigatórios' });
+            return;
+          }
+          if (kind !== 'image' && kind !== 'document') {
+            json(400, { error: 'kind deve ser image ou document' });
+            return;
+          }
+          if (!passaAntiFlood({ jid, regime: 'automacao', texto: caption })) return;
+          let buffer: Buffer;
+          try {
+            buffer = await downloadPublicUrl(url, { maxBytes: MAX_MEDIA_URL_BYTES });
+          } catch (e) {
+            if (e instanceof DownloadError) json(e.status, { error: e.message });
+            else throw e;
+            return;
+          }
+          const tmpPath = resolve(tmpdir(), `wac-${slugify(fileName ?? 'anexo')}-${randomUUID()}`);
+          await writeFile(tmpPath, buffer);
+          try {
+            const media: OutboundMedia =
+              kind === 'document'
+                ? {
+                    kind: 'document',
+                    path: tmpPath,
+                    fileName: fileName ?? 'documento.pdf',
+                    caption,
+                  }
+                : { kind: 'image', path: tmpPath, caption };
+            await gateway.sendMedia(jid, media);
+            antiFlood?.registrar({ jid, regime: 'automacao', citou: false });
+            logger.info({ kind }, '📎🔗 Mídia (via URL) enviada via API de controle.');
+            json(200, { ok: true });
+          } finally {
+            await unlink(tmpPath).catch(() => {});
+          }
+        })
+        .catch((err) =>
+          json(statusDeErro(err, 500), { error: err instanceof Error ? err.message : 'erro' }),
+        );
+      return;
+    }
+
+    if (req.method === 'POST' && req.url === '/send') {
+      readJson(req)
+        .then(async (parsed) => {
+          const {
+            jid: jidPedido,
+            mentions,
+            humano,
+            slug: slugPedido,
+            typos,
+            umBalao,
+          } = (parsed ?? {}) as SendBody;
+          const body = (parsed ?? {}) as SendBody;
+          const baloes = Array.isArray(body.baloes)
+            ? body.baloes.filter((b): b is string => typeof b === 'string' && b.trim() !== '')
+            : [];
+          const text = body.text?.trim() || baloes.join('\n\n');
+          if (!jidPedido || !text) {
+            json(400, { error: 'jid e text (ou baloes) são obrigatórios' });
+            return;
+          }
+          // Número de telefone vira o JID que o WhatsApp reconhece (o digitado pode
+          // nem existir); o slug de DM acompanha, pra cair no mesmo histórico.
+          const destino = await resolverJid(jidPedido);
+          const jid = destino.jid;
+          const slug =
+            destino.corrigidoDe && slugPedido && /^dm-\d+$/.test(slugPedido)
+              ? `dm-${jid.split('@')[0]}`
+              : slugPedido;
+          if (destino.corrigidoDe) {
+            logger.info(
+              { pedido: destino.corrigidoDe, jid },
+              '🔎 JID de envio corrigido pelo WhatsApp.',
+            );
+          }
+          const regime: Regime = metaDoCorpo(body) ? 'painel' : 'automacao';
+          const citar = typeof body.citar === 'string' && body.citar ? body.citar : undefined;
+          // Ticket vivo sem nada enviado é substituído por este: não conta duas vezes.
+          const substituido = humano
+            ? fila?.listar().find((t) => t.jid === jid && t.enviados === 0)?.id
+            : undefined;
+          if (
+            !passaAntiFlood({
+              jid,
+              regime,
+              texto: text,
+              ...(citar ? { citar } : {}),
+              ...(slug ? { slug } : {}),
+              ...(substituido ? { ignorarTicket: substituido } : {}),
+            })
+          )
+            return;
+          if (humano) {
+            if (!fila) {
+              json(503, { error: 'fila de entregas indisponível' });
+              return;
+            }
+            const urgencia =
+              body.urgencia === 'agora' || body.urgencia === 'calma' ? body.urgencia : 'normal';
+            const { ticket, descartados, ...substituicao } = await fila.enfileirar({
+              jid,
+              slug,
+              texto: text,
+              origem: 'api',
+              urgencia,
+              typos: typos === true,
+              umBalao: umBalao === true,
+              ...(baloes.length ? { baloes } : {}),
+              ...(citar ? { citar } : {}),
+              ...(typeof body.decorrido_s === 'number' ? { decorrido_s: body.decorrido_s } : {}),
+              ...(typeof body.latenciaMaxima_s === 'number'
+                ? { latenciaMaxima_s: body.latenciaMaxima_s }
+                : {}),
+              ...(typeof body.tempoHumano_s === 'number' && body.tempoHumano_s >= 0
+                ? { tempoHumano_s: body.tempoHumano_s }
+                : {}),
+            });
+            if (substituido) antiFlood?.estornar(substituido);
+            antiFlood?.registrar({ jid, regime, citou: !!citar, ticket: ticket.id });
+            if (body.aguardar === true) {
+              // Formato v1: segura a conexão até terminar; cliente que some cancela o ticket.
+              const ac = new AbortController();
+              res.on('close', () => {
+                if (!res.writableFinished) ac.abort(new Error('cliente desconectou'));
+              });
+              const fim = await fila.aguardar(ticket.id, ac.signal);
+              const cancelado = fim.estado !== 'entregue';
+              json(200, {
+                ok: true,
+                ticket: fim.id,
+                baloes: fim.total,
+                enviados: fim.enviados,
+                cancelado,
+                ...(fim.motivo ? { motivo: fim.motivo } : {}),
+              });
+              return;
+            }
+            json(202, {
+              ok: true,
+              ...resumoTicket(ticket),
+              ...substituicao,
+              ...(descartados.length ? { descartados } : {}),
+              ...(destino.corrigidoDe ? { jid_corrigido_de: destino.corrigidoDe } : {}),
+            });
+            return;
+          }
+          await gateway.sendText(
+            jid,
+            text,
+            Array.isArray(mentions) ? mentions : undefined,
+            metaDoCorpo(body),
+            citar,
+          );
+          antiFlood?.registrar({ jid, regime, citou: !!citar });
+          logger.info({ jid }, '📤 Mensagem enviada via API de controle.');
+          json(200, { ok: true });
+        })
+        .catch((err) =>
+          json(
+            statusDeErro(
+              err,
+              err instanceof RecusaEnvio || err instanceof NumeroInexistente ? 400 : 500,
+            ),
+            {
+              error: err instanceof Error ? err.message : 'erro',
+            },
+          ),
+        );
+      return;
+    }
+
+    // Estado das entregas humanizadas: todas as vivas, a de um chat ou um ticket.
+    if (req.method === 'GET' && req.url?.startsWith('/entregas')) {
+      if (!fila) {
+        json(503, { error: 'fila de entregas indisponível' });
+        return;
+      }
+      const url = new URL(req.url, 'http://localhost');
+      const partes = url.pathname.split('/').filter(Boolean);
+      if (partes.length === 2) {
+        const ticket = decodificar(partes[1] as string);
+        if (ticket === null) {
+          json(400, { error: 'ticket inválido' });
+          return;
+        }
+        const t = fila.status({ ticket });
+        if (!t) json(404, { error: 'ticket não encontrado' });
+        else json(200, { ok: true, entrega: resumoTicket(t) });
+        return;
+      }
+      const jid = url.searchParams.get('jid');
+      if (jid) {
+        const t = fila.status({ jid });
+        json(200, { ok: true, entrega: t ? resumoTicket(t) : null });
+        return;
+      }
+      json(200, { ok: true, entregas: fila.listar().map(resumoTicket) });
+      return;
+    }
+
+    // Cancela a entrega humanizada agendada ou em andamento (o que já saiu fica).
+    if (req.method === 'POST' && req.url === '/cancelar-envio') {
+      readJson(req)
+        .then((parsed) => {
+          const { jid, ticket } = (parsed ?? {}) as { jid?: string; ticket?: string };
+          if (!jid && !ticket) {
+            json(400, { error: 'jid ou ticket é obrigatório' });
+            return;
+          }
+          if (!fila) {
+            json(503, { error: 'fila de entregas indisponível' });
+            return;
+          }
+          const t = fila.cancelar({ jid, ticket });
+          if (!t) {
+            json(200, { ok: true, cancelado: false });
+            return;
+          }
+          if (t.enviados === 0) antiFlood?.estornar(t.id);
+          logger.warn(
+            { jid: t.jid, ticket: t.id },
+            '📵 Cancelamento de envio pedido pelo operador.',
+          );
+          json(200, { ok: true, cancelado: true, ticket: t.id, enviados: t.enviados });
+        })
+        .catch((err) =>
+          json(statusDeErro(err, 400), { error: err instanceof Error ? err.message : 'erro' }),
+        );
+      return;
+    }
+
+    // Anti-flood: lista os chats bloqueados e libera (pela IA, painel ou script).
+    if (req.method === 'GET' && req.url === '/anti-flood') {
+      json(200, { ok: true, bloqueados: antiFlood?.bloqueados() ?? [] });
+      return;
+    }
+    if (req.method === 'POST' && req.url === '/anti-flood/liberar') {
+      readJson(req)
+        .then((parsed) => {
+          const { alvo } = (parsed ?? {}) as { alvo?: string };
+          if (!alvo?.trim()) {
+            json(400, { error: 'alvo é obrigatório (jid, slug, número ou "todos")' });
+            return;
+          }
+          if (!antiFlood) {
+            json(503, { error: 'anti-flood indisponível' });
+            return;
+          }
+          const liberados = antiFlood.liberar(alvo);
+          if (liberados.length) logger.info({ liberados }, '🚦 Anti-flood liberado pela API.');
+          json(200, { ok: true, liberados, bloqueados: antiFlood.bloqueados() });
+        })
+        .catch((err) =>
+          json(statusDeErro(err, 400), { error: err instanceof Error ? err.message : 'erro' }),
+        );
+      return;
+    }
+
+    if (req.method === 'POST' && req.url === '/send-media') {
+      readJson(req)
+        .then(async (parsed) => {
+          const result = parseOutboundMedia((parsed ?? {}) as SendMediaBody, allowed);
+          if ('error' in result) {
+            json(400, { error: result.error });
+            return;
+          }
+          const { media } = result;
+          const destino = await resolverJid((parsed as SendMediaBody).jid as string);
+          const regimeMidia: Regime = metaDoCorpo(parsed as SendMediaBody) ? 'painel' : 'automacao';
+          if (
+            !passaAntiFlood({
+              jid: destino.jid,
+              regime: regimeMidia,
+              ...('caption' in media && media.caption ? { texto: media.caption } : {}),
+            })
+          )
+            return;
+          await gateway.sendMedia(destino.jid, media, metaDoCorpo(parsed as SendMediaBody));
+          antiFlood?.registrar({ jid: destino.jid, regime: regimeMidia, citou: false });
+          logger.info({ kind: media.kind }, '📎 Mídia enviada via API de controle.');
+          json(200, {
+            ok: true,
+            ...(destino.corrigidoDe ? { jid_corrigido_de: destino.corrigidoDe } : {}),
+          });
+        })
+        .catch((err) =>
+          json(statusDeErro(err, err instanceof NumeroInexistente ? 400 : 500), {
+            error: err instanceof Error ? err.message : 'erro',
+          }),
+        );
+      return;
+    }
+
+    if (req.method === 'POST' && req.url === '/react') {
+      readJson(req)
+        .then(async (parsed) => {
+          const { jid, msgId, participant, fromMe, emoji } = (parsed ?? {}) as ReactBody;
+          if (!jid || !msgId || typeof emoji !== 'string') {
+            json(400, { error: 'jid, msgId e emoji são obrigatórios' });
+            return;
+          }
+          await gateway.sendReaction(jid, { id: msgId, participant, fromMe }, emoji);
+          logger.info({ jid, emoji }, '👍 Reação enviada via API de controle.');
+          json(200, { ok: true });
+        })
+        .catch((err) =>
+          json(statusDeErro(err, 500), { error: err instanceof Error ? err.message : 'erro' }),
+        );
+      return;
+    }
+
+    if (req.method === 'POST' && req.url === '/edit') {
+      readJson(req)
+        .then(async (parsed) => {
+          const { jid, msgId, text } = (parsed ?? {}) as EditBody;
+          if (!jid || !msgId || !text?.trim()) {
+            json(400, { error: 'jid, msgId e text são obrigatórios' });
+            return;
+          }
+          await gateway.editText(jid, msgId, text.trim());
+          logger.info({ jid, msgId }, '✏️  Mensagem editada via API de controle.');
+          json(200, { ok: true });
+        })
+        .catch((err) =>
+          json(statusDeErro(err, 500), { error: err instanceof Error ? err.message : 'erro' }),
+        );
+      return;
+    }
+
+    if (req.method === 'POST' && req.url === '/profile/name') {
+      readJson(req)
+        .then(async (parsed) => {
+          const { name } = (parsed ?? {}) as ProfileNameBody;
+          if (!name || !name.trim()) {
+            json(400, { error: 'name é obrigatório' });
+            return;
+          }
+          await gateway.updateProfileName(name.trim());
+          logger.info('👤 Nome do perfil atualizado via API de controle.');
+          json(200, { ok: true });
+        })
+        .catch((err) =>
+          json(statusDeErro(err, 500), { error: err instanceof Error ? err.message : 'erro' }),
+        );
+      return;
+    }
+
+    if (req.method === 'POST' && req.url === '/profile/status') {
+      readJson(req)
+        .then(async (parsed) => {
+          const { status } = (parsed ?? {}) as ProfileStatusBody;
+          if (typeof status !== 'string' || !status.trim()) {
+            json(400, { error: 'status é obrigatório' });
+            return;
+          }
+          await gateway.updateProfileStatus(status.trim());
+          logger.info('💬 Recado do perfil atualizado via API de controle.');
+          json(200, { ok: true });
+        })
+        .catch((err) =>
+          json(statusDeErro(err, 500), { error: err instanceof Error ? err.message : 'erro' }),
+        );
+      return;
+    }
+
+    if (req.method === 'POST' && req.url === '/profile/picture') {
+      readJson(req)
+        .then(async (parsed) => {
+          const { path } = (parsed ?? {}) as ProfilePictureBody;
+          if (!path) {
+            json(400, { error: 'path é obrigatório' });
+            return;
+          }
+          if (!isWithin(path, allowed)) {
+            json(400, { error: 'path fora do diretório permitido' });
+            return;
+          }
+          if (!existsSync(path)) {
+            json(400, { error: `arquivo não encontrado: ${path}` });
+            return;
+          }
+          await gateway.updateProfilePicture(path);
+          logger.info('🖼️  Foto do perfil atualizada via API de controle.');
+          json(200, { ok: true });
+        })
+        .catch((err) =>
+          json(statusDeErro(err, 500), { error: err instanceof Error ? err.message : 'erro' }),
+        );
+      return;
+    }
+
+    json(404, { error: 'rota não encontrada' });
+  };
+
+  // Erro síncrono num handler não pode derrubar o processo (e a conexão do
+  // WhatsApp junto): vira 500 só para aquela requisição.
+  const server = createServer((req, res) => {
+    try {
+      atender(req, res);
+    } catch (err) {
+      logger.error({ err, url: req.url }, 'Erro na API de controle.');
+      if (!res.headersSent) {
+        res.writeHead(500, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: 'erro interno' }));
+      }
+    }
+  });
+
+  server.listen(port, '127.0.0.1', () => {
+    logger.info({ port }, '🎛️  API de controle (envio) ouvindo em 127.0.0.1.');
+  });
+  return server;
+}

@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">WACrew</string>
+    <string name="settings_title">Pengaturan WACrew</string>
+    <string name="server_url_button">Pengaturan Server</string>
+    <string name="menu_whatsapp_pairing">Koneksi WhatsApp (QR / Kode Pairing)</string>
+    <string name="menu_change_url">Ubah Alamat Server</string>
+    <string name="menu_restart_daemon">Mulai Ulang Server Lokal</string>
+    <string name="auto_start_on">Mulai Otomatis Saat Boot: Aktif</string>
+    <string name="auto_start_off">Mulai Otomatis Saat Boot: Nonaktif</string>
+    <string name="auto_start_enabled_toast">Server akan otomatis berjalan saat perangkat menyala.</string>
+    <string name="auto_start_disabled_toast">Auto-start saat boot dinonaktifkan.</string>
+    <string name="server_url_title">Alamat Server WACrew</string>
+    <string name="server_url_message">Masukkan URL server lokal atau alamat WiFi/LAN WACrew Anda:</string>
+    <string name="save">Simpan</string>
+    <string name="cancel">Batal</string>
+    <string name="invalid_url">URL harus diawali http:// atau https://</string>
+    <string name="daemon_starting">Menyiapkan server lokal WACrew…</string>
+    <string name="daemon_restarting">Memulai ulang server lokal WACrew…</string>
+    <string name="server_unreachable">Server belum merespons. Periksa apakah daemon lokal atau server WiFi/LAN aktif.</string>
+    <string name="notification_title">WACrew aktif</string>
+    <string name="action_restart">Mulai Ulang</string>
+    <string name="action_stop">Hentikan</string>
+    <string name="menu_view_logs">Lihat Log Runtime (Tersamar)</string>
+    <string name="menu_lan_info">Info Runtime &amp; Alamat WiFi/LAN</string>
+    <string name="battery_unrestricted">Optimasi Baterai: Tanpa Batas (Baik)</string>
+    <string name="battery_restricted">Optimasi Baterai: Aktif (Ketuk untuk Ubah)</string>
+    <string name="battery_settings_unavailable">Pengaturan optimasi baterai tidak tersedia di perangkat ini.</string>
+    <string name="logs_title">Log Runtime WACrew</string>
+    <string name="lan_info_title">Status Runtime &amp; LAN</string>
+    <string name="copy">Salin</string>
+    <string name="copied">Disalin ke papan klip.</string>
+    <string name="clear_logs">Bersihkan</string>
+    <string name="logs_cleared">Log dibersihkan.</string>
+    <string name="close">Tutup</string>
+</resources>

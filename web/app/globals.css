@@ -1,0 +1,273 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
+/* ── WA-CREW: Glass Layered — Glass Lagoon Tokens ─────────────────────────
+   Flagship gelap (Glass Lagoon): obsidian/navy dengan sentuhan teal/cyan yang
+   terkendali, permukaan kaca buram berlapis, dan batas hairline halus.
+   Mode terang tetap tersedia rapi lewat tombol tema (data-theme="light"). */
+@theme static {
+  --color-bg: #050c14;
+  --color-canvas: #050c14;
+  --color-surface: rgb(11 23 38 / 0.72);
+  --color-surface-2: rgb(16 32 50 / 0.62);
+  --color-elevated: rgb(22 43 66 / 0.78);
+  --color-line: rgb(148 210 226 / 0.14);
+  --color-line-2: rgb(148 210 226 / 0.24);
+  --color-fg: #eef6f9;
+  --color-fg-dim: #bdd2dc;
+  --color-fg-faint: #8ea8b6;
+  --color-fg-mute: #648191;
+  --color-accent: #22d3ee;
+  --color-accent-2: #06b6d4;
+  --color-accent-ink: #04131c;
+  --color-accent-soft: rgb(34 211 238 / 0.13);
+  --color-accent-line: rgb(34 211 238 / 0.34);
+  --color-selected: rgb(34 211 238 / 0.15);
+  --color-rail: rgb(7 16 27 / 0.78);
+  --color-ink: #22d3ee;
+  --color-on-ink: #04131c;
+  --color-ok: #34d399;
+  --color-ok-bg: rgb(16 185 129 / 0.15);
+  --color-ok-soft: rgb(16 185 129 / 0.15);
+  --color-ok-line: rgb(52 211 153 / 0.34);
+  --color-warn: #fbbf24;
+  --color-warn-bg: rgb(245 158 11 / 0.16);
+  --color-warn-mark: #f59e0b;
+  --color-danger: #fb7185;
+  --color-danger-bg: rgb(244 63 94 / 0.16);
+  --color-danger-soft: rgb(244 63 94 / 0.16);
+  --color-danger-line: rgb(251 113 133 / 0.34);
+  --color-info: #38bdf8;
+  --color-scrim: rgb(2 8 15 / 0.68);
+  --color-id-celular: #bdd2dc;
+  --color-id-painel: #22d3ee;
+  --color-id-equipe: #a78bfa;
+  --color-id-ia: #2dd4bf;
+  --color-hue-red: #fb7185;
+  --color-hue-orange: #fb923c;
+  --color-hue-amber: #fbbf24;
+  --color-hue-green: #34d399;
+  --color-hue-teal: #2dd4bf;
+  --color-hue-sky: #38bdf8;
+  --color-hue-indigo: #60a5fa;
+  --color-hue-violet: #a78bfa;
+  --color-hue-pink: #f472b6;
+  --color-bubble-mine: rgb(34 211 238 / 0.14);
+  --color-bubble-their: rgb(18 35 55 / 0.85);
+
+  --font-sans: var(--font-onest), ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: var(--font-jetbrains), ui-monospace, "SF Mono", Menlo, monospace;
+  --font-title: var(--font-onest), ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+
+  --radius-card: 14px;
+  --radius-control: 10px;
+  --radius-tag: 6px;
+}
+
+:root {
+  color-scheme: dark;
+  --tint: 20%;
+  --tint-line: 38%;
+  --ink-mix: 64%;
+  --bg-atmosphere:
+    radial-gradient(960px 640px at 8% -12%, rgb(14 116 144 / 0.24), transparent 60%),
+    radial-gradient(760px 560px at 94% 108%, rgb(15 118 110 / 0.18), transparent 62%),
+    radial-gradient(640px 440px at 56% 32%, rgb(30 58 138 / 0.12), transparent 66%),
+    linear-gradient(180deg, #07111d 0%, #050c14 52%, #040a11 100%);
+  --glass-blur: blur(18px) saturate(135%);
+  --glass-highlight: inset 0 1px 0 rgb(224 248 255 / 0.08);
+  --shadow-card: var(--glass-highlight), 0 12px 32px -18px rgb(0 0 0 / 0.72);
+  --shadow-pop: var(--glass-highlight), 0 10px 26px -6px rgb(0 0 0 / 0.65);
+  --float: var(--glass-highlight), 0 0 0 1px var(--color-line-2), 0 22px 48px -16px rgb(0 0 0 / 0.8);
+  --ease-out-quint: cubic-bezier(0.23, 1, 0.32, 1);
+  --shadow-key: inset 0 -1px 0 rgb(0 0 0 / 0.45), 0 1px 2px rgb(0 0 0 / 0.45);
+  --shadow-pressable: var(--glass-highlight), 0 1px 2px rgb(0 0 0 / 0.25);
+  --shadow-pressable-active: inset 0 1px 3px rgb(0 0 0 / 0.45);
+  --shadow-cta: 0 6px 20px -8px rgb(34 211 238 / 0.55), inset 0 1px 0 rgb(255 255 255 / 0.35);
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --color-bg: #edf4f7;
+  --color-canvas: #edf4f7;
+  --color-surface: rgb(255 255 255 / 0.82);
+  --color-surface-2: rgb(241 247 250 / 0.86);
+  --color-elevated: rgb(228 238 244 / 0.88);
+  --color-line: rgb(15 48 64 / 0.12);
+  --color-line-2: rgb(15 48 64 / 0.2);
+  --color-fg: #0b1b26;
+  --color-fg-dim: #2b4554;
+  --color-fg-faint: #4d6878;
+  --color-fg-mute: #758e9c;
+  --color-accent: #0b7a8d;
+  --color-accent-2: #086373;
+  --color-accent-ink: #ffffff;
+  --color-accent-soft: rgb(11 122 141 / 0.1);
+  --color-accent-line: rgb(11 122 141 / 0.28);
+  --color-selected: rgb(11 122 141 / 0.12);
+  --color-rail: rgb(236 244 248 / 0.84);
+  --color-ink: #0b7a8d;
+  --color-on-ink: #ffffff;
+  --color-ok: #047857;
+  --color-ok-bg: rgb(16 185 129 / 0.12);
+  --color-ok-soft: rgb(16 185 129 / 0.12);
+  --color-ok-line: rgb(4 120 87 / 0.28);
+  --color-warn: #92400e;
+  --color-warn-bg: rgb(245 158 11 / 0.16);
+  --color-warn-mark: #d97706;
+  --color-danger: #be123c;
+  --color-danger-bg: rgb(244 63 94 / 0.12);
+  --color-danger-soft: rgb(244 63 94 / 0.12);
+  --color-danger-line: rgb(190 18 60 / 0.26);
+  --color-info: #0369a1;
+  --color-scrim: rgb(11 27 38 / 0.34);
+  --color-id-celular: #2b4554;
+  --color-id-painel: #0b7a8d;
+  --color-id-equipe: #6d28d9;
+  --color-id-ia: #0f766e;
+  --color-bubble-mine: rgb(11 122 141 / 0.12);
+  --color-bubble-their: rgb(255 255 255 / 0.94);
+  --tint: 15%;
+  --tint-line: 30%;
+  --ink-mix: 68%;
+  --bg-atmosphere:
+    radial-gradient(960px 640px at 8% -10%, rgb(34 211 238 / 0.16), transparent 60%),
+    radial-gradient(760px 560px at 96% 108%, rgb(20 184 166 / 0.14), transparent 62%),
+    linear-gradient(180deg, #f3f8fa 0%, #ebf3f7 100%);
+  --glass-highlight: inset 0 1px 0 rgb(255 255 255 / 0.72);
+  --shadow-card: var(--glass-highlight), 0 8px 24px -16px rgb(11 27 38 / 0.18);
+  --shadow-pop: var(--glass-highlight), 0 8px 22px -6px rgb(11 27 38 / 0.18);
+  --float: var(--glass-highlight), 0 0 0 1px var(--color-line-2), 0 18px 40px -14px rgb(11 27 38 / 0.22);
+  --shadow-key: inset 0 -1px 0 rgb(0 0 0 / 0.08), 0 1px 1.5px rgb(0 0 0 / 0.1);
+  --shadow-pressable: var(--glass-highlight), 0 1px 2px rgb(11 27 38 / 0.06);
+  --shadow-pressable-active: inset 0 1px 2px rgb(11 27 38 / 0.08);
+  --shadow-cta: 0 6px 18px -8px rgb(11 122 141 / 0.45), inset 0 1px 0 rgb(255 255 255 / 0.25);
+}
+
+.glass-panel {
+  background: var(--color-surface);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  box-shadow: var(--shadow-card);
+}
+
+.glass-rail {
+  background: var(--color-rail);
+  -webkit-backdrop-filter: blur(22px) saturate(145%);
+  backdrop-filter: blur(22px) saturate(145%);
+}
+
+.glass-bar {
+  background: var(--color-rail);
+  -webkit-backdrop-filter: blur(20px) saturate(140%);
+  backdrop-filter: blur(20px) saturate(140%);
+  box-shadow: var(--glass-highlight);
+}
+
+.kbd { box-shadow: var(--shadow-key); }
+
+.pressable {
+  box-shadow: var(--shadow-pressable);
+  transition:
+    transform 80ms var(--ease-out-quint), box-shadow 80ms var(--ease-out-quint),
+    background-color 140ms ease, border-color 140ms ease, opacity 140ms ease;
+}
+.pressable:active:not(:disabled) {
+  transform: translateY(1px);
+  box-shadow: var(--shadow-pressable-active);
+}
+@media (prefers-reduced-motion: reduce) {
+  .pressable:active:not(:disabled) { transform: none; }
+}
+
+@keyframes overlay-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes pop-in {
+  from { opacity: 0; transform: translateY(8px) scale(0.985); }
+  to { opacity: 1; transform: none; }
+}
+.overlay-in { animation: overlay-in 140ms ease-out both; }
+.pop-in { animation: pop-in 200ms var(--ease-out-quint) both; }
+@media (prefers-reduced-motion: reduce) { .overlay-in, .pop-in { animation: none; } }
+
+html, body { height: 100%; }
+
+body {
+  background-color: var(--color-bg);
+  background-image: var(--bg-atmosphere);
+  background-attachment: fixed;
+  color: var(--color-fg);
+  font-family: var(--font-sans);
+  letter-spacing: -0.005em;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+  caret-color: var(--color-accent);
+}
+
+::selection { background: var(--color-accent-line); color: var(--color-fg); }
+
+.mono {
+  font-family: var(--font-mono);
+  letter-spacing: -0.01em;
+  font-variant-numeric: tabular-nums;
+}
+
+*::-webkit-scrollbar { width: 9px; height: 9px; }
+*::-webkit-scrollbar-thumb {
+  background: var(--color-line-2);
+  border-radius: 9999px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+*::-webkit-scrollbar-thumb:hover { background: var(--color-fg-faint); background-clip: padding-box; }
+*::-webkit-scrollbar-track { background: transparent; }
+
+@keyframes msg-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+.msg-in { animation: msg-in 220ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+@keyframes reveal { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
+.reveal { animation: reveal 200ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+
+.focus-ring:focus { outline: none; }
+.focus-ring:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) { .msg-in, .reveal { animation: none; } }
+
+.avatar-matiz {
+  color: color-mix(in srgb, var(--hue) var(--ink-mix), var(--color-fg));
+  background: color-mix(in srgb, var(--hue) var(--tint), var(--color-surface));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--hue) var(--tint-line), var(--color-surface));
+}
+
+.etiqueta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 22px;
+  padding: 0 9px 0 8px;
+  border-radius: 9999px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  color: var(--color-fg-dim);
+  background: var(--color-surface-2);
+  box-shadow: inset 0 0 0 1px var(--color-line-2);
+}
+.etiqueta::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--hue); flex: none; }
+.etiqueta.etiqueta-sm { height: 20px; font-size: 11.5px; padding: 0 8px 0 7px; }
+
+.vitrine-balcao {
+  background-image: var(--campainha-escura), var(--campainha-escura-borrada);
+  background-size: cover;
+  background-position: 50% 40%;
+}
+:root[data-theme="light"] .vitrine-balcao {
+  background-image: var(--campainha-clara), var(--campainha-clara-borrada);
+}
+
+@keyframes vitrine-entra { from { opacity: 0; transform: translateY(10px) scale(0.985); } }
+.vitrine-cartao { animation: vitrine-entra 640ms var(--ease-out-quint) both; }
+@media (prefers-reduced-motion: reduce) { .vitrine-cartao { animation: none; } }
+
+@keyframes surgir { from { opacity: 0; transform: translateY(6px); } }
+.surgir { animation: surgir 480ms var(--ease-out-quint) both; }
+@media (prefers-reduced-motion: reduce) { .surgir { animation: none; } }

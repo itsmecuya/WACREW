@@ -1,0 +1,85 @@
+name: CI Verification (Web & Backend)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Typecheck, Lint, Tests & Web Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Siapkan Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            web/package-lock.json
+
+      - name: Pasang dependensi backend (root + patches)
+        run: npm ci --no-audit --no-fund
+
+      - name: Pasang dependensi frontend (web)
+        run: npm --prefix web ci --no-audit --no-fund
+
+      - name: Periksa lisensi Apache-2.0
+        run: test -f LICENSE && test -f NOTICE
+
+      - name: TypeScript root & web
+        run: |
+          npx tsc --noEmit
+          ./web/node_modules/.bin/tsc -p web/tsconfig.json --noEmit
+
+      - name: Biome lint rules backend (src/)
+        run: npx biome check --diagnostic-level=error --formatter-enabled=false src/
+
+      - name: Validasi sintaks & penjaga bootstrap Android
+        run: |
+          node --check scripts/android-bootstrap.mjs
+          node --check scripts/package-android-bundle.mjs
+          set +e
+          node scripts/android-bootstrap.mjs --in-process
+          CODE=$?
+          set -e
+          test "$CODE" -eq 78
+
+      - name: Unit test keamanan, rute, UI Bahasa Indonesia & antrean
+        run: |
+          npx vitest run \
+            web/lib/lan-auth.test.ts \
+            web/lib/classificacao-rotas.test.ts \
+            web/lib/rotas-publicas.test.ts \
+            web/lib/kredensial-crypto.test.ts \
+            web/lib/agenda-semana.test.ts \
+            web/lib/caixa-de-entrada.test.ts \
+            web/lib/caixa.test.ts \
+            web/lib/clientes-tabela.test.ts \
+            web/lib/clientes.test.ts \
+            web/lib/formatar-data.test.ts \
+            web/lib/graficos.test.ts \
+            web/lib/hoje.test.ts \
+            web/lib/painel.test.ts \
+            src/humano/fila.test.ts \
+            --reporter=dot
+
+      - name: Production build frontend Next.js
+        env:
+          NODE_ENV: production
+        run: npm --prefix web run build

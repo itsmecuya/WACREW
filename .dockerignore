@@ -1,0 +1,23 @@
+.git
+**/node_modules
+**/__pycache__
+dist
+web/.next
+data
+auth
+groups.config.json
+**/.env*
+!.env.example
+*.log
+.DS_Store
+scratchpad
+docs/superpowers
+
+# Local credentials, backups and worktree data
+**/.mcp.json
+**/.private
+**/*.bak
+.claude/settings.local.json
+.claude/whatsapp.json
+.memoria
+.worktrees

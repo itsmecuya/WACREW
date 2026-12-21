@@ -1,0 +1,6 @@
+{
+  "name": "WACrew",
+  "description": "AI-assisted WhatsApp client inbox, collector daemon, human-paced replies, pixel office, and MCP server.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
